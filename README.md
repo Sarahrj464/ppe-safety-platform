@@ -5,6 +5,9 @@ saves snapshot evidence, and shows live alerts and statistics on a dashboard.
 
 ![PPE Safety Platform demo](docs/demo.gif)
 
+## Dashboard
+![Dashboard](docs/dashboard.png)
+
 ## Features
 
 - Live video monitoring with violation boxes and snapshot alerts
