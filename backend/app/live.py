@@ -18,14 +18,23 @@ from .video_processor import (
 from .database import SessionLocal, Violation
 from .detector import model, VIOLATION_THRESHOLDS
 torch.set_num_threads(max(2, (os.cpu_count() or 4) // 2))
+cv2.setNumThreads(1)   # OpenCV ke extra threads PyTorch se CPU ke liye na ladein
 
 model.predict(np.zeros((IMGSZ, IMGSZ, 3), dtype=np.uint8),
               imgsz=IMGSZ, verbose=False)
+try:
+    person_boxes(np.zeros((540, 960, 3), dtype=np.uint8))  # person model abhi load ho jaye
+except Exception:
+    traceback.print_exc()
 
 MAX_WIDTH = 960
-INFER_MIN_GAP = 0.15   # do inference ke beech kam az kam itna waqt (CPU ko saans lene do)
-LOG_INFER = True       # test ke baad False kar dein
+INFER_MIN_GAP = 0.2    # do inference ke beech kam az kam itna waqt
+IDLE_RATIO = 0.5       # inference jitna waqt le, uska itna hissa aaram (CPU ko saans)
+LOG_INFER = False       # test ke baad False kar dein
+MAX_DISPLAY_FPS = 30   # isse zyada fps wali video mein beech ki frames chhor di jati hain
+DEBUG_OVERLAY = False   # video ke neeche version, video-time aur wall-time dikhata hai (test ke baad False)
 DELAY_SEC = 1.0        # video itni der se dikhegi, taake boxes sahi frame par lagein
+                       # (agar boxes peeche lagein ya [infer] 0.6s se upar ho to 1.5 karein)
 SAFE_SHOW_CONF = 0.5   # helmet/vest ka box tab dikhao jab confidence itna ho
 MIN_HITS_BY_TYPE = {"no-helmet": 2}
 
@@ -229,6 +238,9 @@ def gen_frames(source: str, zone: str, loop: bool = False):
     session_id = uuid.uuid4().hex[:8]
     current_session["id"] = session_id
     print("STREAM START:", source, session_id)
+    t_open = time.time()
+    last_yield = t_open
+    first_shown = False
     is_cam = str(source).isdigit()
     if is_cam:
         cap = cv2.VideoCapture(int(source), cv2.CAP_DSHOW)
@@ -239,9 +251,19 @@ def gen_frames(source: str, zone: str, loop: bool = False):
         yield _jpeg(_message_frame(f"Cannot open source: {source}"))
         return
 
-    fps = cap.get(cv2.CAP_PROP_FPS) or 25
-    if fps < 1 or fps > 60:
-        fps = 25
+    src_fps = cap.get(cv2.CAP_PROP_FPS) or 25
+    print("VIDEO:", int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), "x",
+          int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)), "raw_fps", src_fps,
+          "frames", int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
+    # pehle "fps > 60 to 25 maan lo" tha: 120 fps wali video 25 fps ki raftar se
+    # chalti thi aur kai guna tez nazar aati thi
+    if src_fps < 1 or src_fps > (60 if is_cam else 300):
+        src_fps = 25
+    step = 1 if is_cam else max(1, round(src_fps / MAX_DISPLAY_FPS))
+    fps = src_fps / step           # jitni fps par hum frames dikhate hain
+    print("FPS used:", round(fps, 1), "| har", step, "frame mein se 1 dikhegi")
+    src_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    src_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
     state = {"frame": None, "fid": 0, "t": 0.0, "stop": False, "reset": False}
     hist = deque(maxlen=300)      # (fid, dets): har inference ke baad
@@ -295,9 +317,10 @@ def gen_frames(source: str, zone: str, loop: bool = False):
             spent = time.time() - t0
             if LOG_INFER:
                 print(f"[infer] {spent:.2f}s")
-            time.sleep(max(0.0, INFER_MIN_GAP - spent))
+            # inference jitna le, uska IDLE_RATIO hissa aaram (kam az kam INFER_MIN_GAP),
+            # taake display loop ko CPU mile aur video ruke nahi
+            time.sleep(max(INFER_MIN_GAP, spent * IDLE_RATIO))
 
-    # YE LINE GAYAB THI
     threading.Thread(target=worker, daemon=True).start()
 
     def release(upto_fid):
@@ -317,6 +340,13 @@ def gen_frames(source: str, zone: str, loop: bool = False):
             best = min(snap, key=lambda h: abs(h[0] - show_fid))
             if abs(best[0] - show_fid) <= int(fps * 1.5):
                 _draw_boxes(img, best[1])
+        if DEBUG_OVERLAY:
+            txt = (f"live.py v3 | src {src_w}x{src_h} | "
+                   f"video {show_fid / fps:.1f}s | wall {time.time() - t_open:.1f}s")
+            cv2.putText(img, txt, (10, img.shape[0] - 12), FONT, 0.55,
+                        (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(img, txt, (10, img.shape[0] - 12), FONT, 0.55,
+                        (255, 255, 255), 1, cv2.LINE_AA)
         return _jpeg(img)
 
     lag = max(int(fps * DELAY_SEC), 1)
@@ -326,12 +356,10 @@ def gen_frames(source: str, zone: str, loop: bool = False):
     idx = 0
     try:
         while True:
-            if not is_cam:
-                target = int((time.time() - start) * fps)
-                while idx < target:          # peeche reh gaye to frames skip karo
-                    if not cap.grab():
-                        break
-                    idx += 1
+            # NOTE: pehle yahan "peeche reh gaye to frames skip karo" wala block tha.
+            # Wohi har ruk jane ko achanak jump bana raha tha, isliye hata diya.
+            for _ in range(step - 1):        # high-fps video: beech ki frames chhor do
+                cap.grab()
             ok, frame = cap.read()
             if not ok:
                 if is_cam or not loop:
@@ -357,13 +385,26 @@ def gen_frames(source: str, zone: str, loop: bool = False):
             buf.append((cur_fid, frame))
             if len(buf) > lag:               # qatar bhar jaye tab dikhana shuru
                 show_fid, show = buf[0]
+                now = time.time()
+                if not first_shown:
+                    first_shown = True
+                    print(f"[startup] pehli frame {now - t_open:.1f}s baad")
+                elif now - last_yield > 0.3:
+                    print(f"[stall] display {now - last_yield:.2f}s ruka")
+                last_yield = now
                 yield render(show_fid, show)
 
             if not is_cam:
                 wait = start + idx / fps - time.time()
                 if wait > 0:
                     time.sleep(wait)
+                elif wait < -0.2:
+                    # CPU peeche reh gayi: clock aage khiskao, frames skip na karo.
+                    # Video thori slow hogi lekin jump nahi karegi.
+                    start = time.time() - idx / fps
 
+        print(f"[done] {idx} frames, {time.time() - t_open:.1f}s mein "
+              f"(video lagbhag {idx / fps:.1f}s ki)")
         # video khatam: qatar mein bachi hui frames bhi dikhayein
         for show_fid, show in list(buf)[1:]:
             yield render(show_fid, show)

@@ -1,6 +1,7 @@
 import uuid
 from pathlib import Path
 from typing import Literal
+import cv2
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -146,18 +147,55 @@ def detect_video(file: UploadFile = File(...), camera_zone: str = Form("Zone A")
     return {"events_found": len(events), "events": events}
 
 
+def shrink_for_live(path, max_w=960, target_fps=15):
+    cap = cv2.VideoCapture(str(path))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25
+    step = max(1, round(fps / target_fps))
+    out_path = path.with_name(path.stem + "_small.mp4")
+    out, size, i = None, None, 0
+    while cap.grab():
+        if i % step == 0:
+            ok, frame = cap.retrieve()
+            if not ok:
+                break
+            if out is None:
+                h, w = frame.shape[:2]
+                scale = min(1.0, max_w / w)
+                size = (int(w * scale) // 2 * 2, int(h * scale) // 2 * 2)
+                out = cv2.VideoWriter(str(out_path), cv2.VideoWriter_fourcc(*"mp4v"),
+                                      fps / step, size)
+            out.write(cv2.resize(frame, size, interpolation=cv2.INTER_AREA))
+        i += 1
+    cap.release()
+    if out is None:
+        return path          # video parhi nahi gayi, original hi rehne dein
+    out.release()
+    return out_path
+
+
 @app.post("/live/upload")
 def live_upload(file: UploadFile = File(...)):
     save_path = save_upload(file, "live_", VIDEO_EXT)
+    small_path = shrink_for_live(save_path)
+    for old in UPLOAD_DIR.glob("live_*"):   # purani copies delete
+        if old != small_path:
+            try:
+                old.unlink()
+            except OSError:
+                pass
     clear_events()
-    return {"source": str(save_path)}
+    return {"source": str(small_path)}
 
 
 @app.get("/live")
 def live(source: str = "0", zone: str = "Zone A", loop: bool = False):
     source = validate_source(source)
-    return StreamingResponse(gen_frames(source, zone, loop),
-                             media_type="multipart/x-mixed-replace; boundary=frame")
+    return StreamingResponse(
+    gen_frames(source, zone, loop),
+    media_type="multipart/x-mixed-replace; boundary=frame",
+    headers={"Cache-Control": "no-cache, no-transform",
+             "X-Accel-Buffering": "no"},
+)
 
 
 @app.get("/live/events")
