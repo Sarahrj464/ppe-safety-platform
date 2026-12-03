@@ -1,0 +1,12 @@
+
+test1.mp4 4 {'no-vest': 3, 'no-helmet': 1}
+test10.mp4 4 {'no-vest': 3, 'no-helmet': 1}
+test2.mp4 11 {'no-vest': 10, 'no-helmet': 1}
+test3.mp4 3 {'no-vest': 2, 'no-helmet': 1}
+test4.mp4 0 {}
+test5.mp4 1 {'no-vest': 1}
+test6.mp4 0 {}
+test7.mp4 0 {}
+test8.mp4 0 {}
+test9.mp4 11 {'no-vest': 6, 'no-helmet': 5}
+

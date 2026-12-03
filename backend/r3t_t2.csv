@@ -1,0 +1,12 @@
+file,verdict
+v3_test2_0s_no-vest_p4_1.jpg,correct
+v3_test2_0s_no-vest_p1_2.jpg,correct
+v3_test2_1s_no-helmet_p5_3.jpg,correct
+v3_test2_3s_no-vest_p7_4.jpg,correct
+v3_test2_4s_no-vest_p2_5.jpg,correct
+v3_test2_12s_no-vest_p14_6.jpg,correct
+v3_test2_13s_no-vest_p16_7.jpg,wrong
+v3_test2_16s_no-vest_p12_8.jpg,correct
+v3_test2_21s_no-vest_p20_9.jpg,correct
+v3_test2_24s_no-vest_p5_10.jpg,correct
+v3_test2_26s_no-vest_p23_11.jpg,correct
